@@ -23,8 +23,8 @@ merchant details, webhook signature verification, and structured error handling.
 - Rotation-aware public-key verification with injectable shared caching.
 - Replaceable HTTP layer for tests and framework integrations.
 - Response-header capture and safe retry handling for idempotent requests.
-- Structured exceptions, safe logging helpers, and secrets hidden from exception
-  traces on PHP 8.2+.
+- Structured exceptions, safe logging helpers, and secrets hidden from object dumps
+  and, on PHP 8.2+, from exception traces.
 
 Version 2.0 contains intentional breaking changes. Existing 1.x applications
 should follow the [upgrade guide](UPGRADING.md) before changing the constraint.
@@ -40,7 +40,7 @@ should follow the [upgrade guide](UPGRADING.md) before changing the constraint.
 ## Installation
 
 ```bash
-composer require vladchornyi/mono:^2.1
+composer require vladchornyi/mono:^2.2
 ```
 
 ## Quick Start
@@ -106,8 +106,8 @@ includes four release-gate suites, also runnable alone with
   the specification's examples must be readable by the SDK.
 - `tests/Migration`: real 1.x call forms executed against 2.0, the evidence
   behind `UPGRADING.md`.
-- `tests/Regression`: one reproduction per defect found during the 2.0 and 2.1
-  reviews.
+- `tests/Regression`: one reproduction per defect found during the 2.0, 2.1, and
+  2.2 reviews.
 - `tests/Docs`: every PHP block in the docs compiles, every documented client
   call exists, and `docs/api-coverage.md` lists every specification endpoint.
 

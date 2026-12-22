@@ -19,14 +19,14 @@ class MerchantPaymInfoItem
     /** @var BasketOrderItem[] */
     public ?array $basketOrder;
 
-    /** @var array<string, string>|null */
+    /** @var array<array-key, string>|null */
     public ?array $metadata;
 
     /**
      * @param string[]|null $customerEmails
      * @param DiscountItem[]|null $discounts
      * @param BasketOrderItem[]|null $basketOrder
-     * @param array<string, string>|null $metadata
+     * @param array<array-key, string>|null $metadata PHP stores a numeric string key such as '123' as an integer.
      */
     public function __construct(
         ?string $reference = null,
@@ -91,9 +91,18 @@ class MerchantPaymInfoItem
                 throw new InvalidArgumentException('metadata must contain at most 10 entries');
             }
 
+            // Keys 0..n-1 would be encoded as a JSON list, which the API rejects.
+            if ($this->metadata !== [] && $this->metadata === array_values($this->metadata)) {
+                throw new InvalidArgumentException('metadata must be a map with named keys, not a list');
+            }
+
             foreach ($this->metadata as $key => $value) {
-                if (!is_string($key) || trim($key) === '' || !is_string($value)) {
-                    throw new InvalidArgumentException('metadata must be a non-empty string-to-string map');
+                if (trim((string) $key) === '') {
+                    throw new InvalidArgumentException('metadata keys must not be empty');
+                }
+
+                if (!is_string($value)) {
+                    throw new InvalidArgumentException("metadata value for key \"{$key}\" must be a string");
                 }
             }
         }

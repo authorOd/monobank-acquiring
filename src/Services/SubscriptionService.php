@@ -16,10 +16,15 @@ class SubscriptionService extends AbstractService
 
     /**
      * @return array<string, mixed>
+     * @throws MonoJsonException when a 2xx response carries no `subscriptionId`
      */
     public function createSubscription(SubscriptionData $subscriptionData): array
     {
-        return $this->sendRequest('POST', '/create', $subscriptionData->toArray());
+        return $this->requireId(
+            $this->sendRequest('POST', '/create', $subscriptionData->toArray()),
+            'subscriptionId',
+            'the subscription may have been created'
+        );
     }
 
     /**

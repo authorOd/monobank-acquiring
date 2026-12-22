@@ -1179,7 +1179,7 @@ final class WebhookServiceTest extends TestCase
 
         self::assertSame(
             $replacementPublicKey,
-            $fetchAndStore->invoke($expiredProvider, time(), $expiredOwner)
+            $fetchAndStore->invoke($expiredProvider, time(), $expiredOwner, false)
         );
         self::assertSame($replacementRecord, $cache->get('publish-owner-safe'));
         self::assertCount(1, $http->requests);
@@ -1210,7 +1210,7 @@ final class WebhookServiceTest extends TestCase
         $cache->set('lost-owner:refresh-lock', 'replacement-owner', 60);
 
         try {
-            $fetchAndStore->invoke($provider, time(), $owner);
+            $fetchAndStore->invoke($provider, time(), $owner, false);
             self::fail('A provider returned a key after losing its refresh lease.');
         } catch (MonoWebhookException $exception) {
             self::assertStringContainsString('lease expired', $exception->getMessage());
@@ -1249,7 +1249,7 @@ final class WebhookServiceTest extends TestCase
         $cache->set('expired-local-owner:refresh-lock', 'replacement-owner', 120);
 
         try {
-            $fetchAndStore->invoke($provider, time(), $owner);
+            $fetchAndStore->invoke($provider, time(), $owner, false);
             self::fail('An expired local key was returned after the refresh lease was lost.');
         } catch (MonoWebhookException $exception) {
             self::assertStringContainsString('lease expired', $exception->getMessage());
@@ -1350,7 +1350,7 @@ final class WebhookServiceTest extends TestCase
         self::assertCount(1, $http->requests);
     }
 
-    public function testRefreshFailureReturnsAStaleKey(): void
+    public function testForcedRefreshFailureDoesNotReturnTheUnconfirmedKey(): void
     {
         [, $publicKey] = $this->keyPair();
         $cache = new ArrayPublicKeyCache();
@@ -1370,7 +1370,42 @@ final class WebhookServiceTest extends TestCase
             cacheKey: 'stale-refresh'
         );
 
-        self::assertSame($publicKey, $provider->refreshPublicKey());
+        try {
+            $provider->refreshPublicKey();
+            self::fail('A failed refresh returned the old key as if it were current.');
+        } catch (MonoPublicKeyUnavailableException $exception) {
+            self::assertInstanceOf(
+                \Vladchornyi\Mono\Exceptions\MonoApiException::class,
+                $exception->getPrevious()
+            );
+        }
+    }
+
+    public function testForcedRefreshDoesNotReturnAnUnconfirmedKeyAfterLosingTheLease(): void
+    {
+        [, $oldKey] = $this->keyPair();
+        [, $losingKey] = $this->keyPair();
+        $cache = new ArrayPublicKeyCache();
+        $http = new FakeHttpClient($this->publicKeyResponse($losingKey));
+        $client = new MonoClient('token', 'https://example.test/api/merchant', $http);
+        $provider = new CachedPublicKeyProvider($client->pubkey(), cache: $cache, cacheKey: 'forced-lost-owner');
+        $fetchAndStore = $this->privateMethod(CachedPublicKeyProvider::class, 'fetchAndStore');
+        $cache->set('forced-lost-owner', json_encode([
+            'version' => 1,
+            'key' => $oldKey,
+            'fetchedAt' => time() - 60,
+        ], JSON_THROW_ON_ERROR), 3600);
+        $cache->set('forced-lost-owner:refresh-lock', 'replacement-owner', 60);
+
+        self::assertSame($oldKey, $fetchAndStore->invoke($provider, time(), 'expired-owner', false));
+
+        $http = new FakeHttpClient($this->publicKeyResponse($losingKey));
+        $client = new MonoClient('token', 'https://example.test/api/merchant', $http);
+        $provider = new CachedPublicKeyProvider($client->pubkey(), cache: $cache, cacheKey: 'forced-lost-owner');
+
+        $this->expectException(MonoPublicKeyUnavailableException::class);
+        $this->expectExceptionMessage('lease expired');
+        $fetchAndStore->invoke($provider, time(), 'expired-owner', true);
     }
 
     public function testRefreshFailureWithoutAStaleKeyIsPropagated(): void

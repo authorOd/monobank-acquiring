@@ -11,8 +11,11 @@ final class PublicApiSnapshotTest extends TestCase
      * 2.1.0 (additive only, reviewed against 2.0.0 `8865f24e…`):
      * MonoPublicKeyUnavailableException, SubscriptionService::iterateSubscriptionList(),
      * SubscriptionService::iterateSubscriptionPayments(), InputValidator::secureBaseUrl().
+     *
+     * 2.2.0 (additive only, reviewed against 2.1.0 `a1e2174c…`): __debugInfo() on
+     * MonoClient, AbstractService, WalletPaymentData, WebhookPayload, MonoApiException.
      */
-    private const V2_API_HASH = 'a1e2174ccf556fd13da241a99c39475345cd9686074544144fe95b381ddc3a43';
+    private const V2_API_HASH = 'a9b88f03b6781a9ba788a4c632d7f9a24033d0037d7b6a5fae380cf93171bfb7';
 
     public function testV2PublicApiMatchesTheReviewedSnapshot(): void
     {

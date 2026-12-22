@@ -23,6 +23,10 @@ Optional fields available to every merchant: `ccy` (default 980), `validity`
 in seconds (default 24 h, clamped to 30 days), `paymentType` (`debit` by
 default). All URLs must be HTTP or HTTPS.
 
+`createInvoice()` throws `MonoJsonException` when a successful response carries no
+`invoiceId`. The invoice may still have been created, so do not repeat the call
+blindly.
+
 ## Invoice Status
 
 ```php
@@ -140,6 +144,8 @@ Notes:
   both accepted and sent unchanged. Use what your provider expects.
 - Lists are re-indexed before encoding, so `unset()`/`array_filter()` gaps
   never turn `basketOrder` into a JSON object. Empty `metadata` is omitted.
+- `metadata` holds up to 10 string values. Numeric keys such as `'123'` are accepted;
+  a plain list (`['web', 'mobile']`) is not, because it would become a JSON array.
 - Fiscal receipts and their status: `getFiscalChecks()` below.
 
 ## Card Tokenization and Verification
@@ -195,6 +201,10 @@ $mono->wallet()->deleteCard($cardToken);
 
 `initiationKind` is `merchant` for unattended charges and `client` when the
 customer initiates the payment.
+
+`payByToken()` throws `MonoJsonException` when a successful response carries no
+`invoiceId`. The card may already have been charged: check the webhook or the
+statement before you repeat the call.
 
 ## Split Payments
 
@@ -295,6 +305,10 @@ file_put_contents('receipt.pdf', base64_decode($receipt['file']));
 
 $checks = $mono->invoices()->getFiscalChecks($invoiceId);   // checks[].status: new|process|done|failed
 ```
+
+With `email`, the request is sent once and never retried, so the buyer does not get
+duplicate messages. After a 5xx or a transport error the e-mail may already be on
+its way.
 
 Both return 404 for an unknown invoice. A receipt exists only for a paid
 invoice, and fiscal checks only when a ПРРО link is active. The test

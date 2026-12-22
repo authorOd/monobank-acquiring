@@ -35,11 +35,14 @@ try {
 `MonoPublicKeyUnavailableException` extends `MonoWebhookException`, so catch it
 first. It is thrown when the SDK cannot obtain a validated public key and has no
 cached one: the shared cache is down, a refresh is rate limited or still running
-in another worker, or `/pubkey` returned no usable key. The request was not
-proven forged, so answer with a retryable status and alert on it. Before 2.1 these
-cases surfaced as a plain `MonoWebhookException`, and the handler above answered
-400 to genuine payments. Transport and API failures while fetching the key still
-surface as `MonoTransportException` and `MonoApiException`; treat them as 5xx.
+in another worker, or `/pubkey` returned no usable key. It is also thrown when the
+signature does not match the cached key and a newer key could not be fetched:
+Monobank may have rotated the key, so the webhook can still be genuine. The
+request was not proven forged, so answer with a retryable status and alert on it.
+Before 2.1 (before 2.2 for a failed refresh after a mismatch) these cases looked
+like an invalid signature, and the handler above answered 400 to genuine payments.
+With no cached key at all, transport and API failures while fetching it surface as
+`MonoTransportException` and `MonoApiException`; treat them as 5xx.
 
 If your application already distributes a trusted Monobank public key, pass it as
 the third argument. This path needs neither a cache nor a provider and never
@@ -89,6 +92,11 @@ Payload types are inferred from identifiers:
 
 Verification without an explicit key handles rotation automatically: on a
 signature mismatch the SDK refreshes the key once (rate limited) and retries.
+A signature is reported as invalid only after it failed against a key fetched
+from Monobank within `minimumRefreshInterval` (30 seconds by default). If the
+refresh fails, or its cooldown is active and the cached key is older than that,
+`refreshPublicKey()` throws `MonoPublicKeyUnavailableException` instead of
+returning the old key.
 If you pass your own cached key, refresh it with `refreshPublicKey()` on
 failure; `getPublicKey()` returns the SDK's cached key and is not a refresh.
 The 1.x `getPublicKey()` retry pattern is covered in the
@@ -279,7 +287,8 @@ $mono = new MonoClient(
 
 The standard provider derives its default logical key from the API base URL and a
 one-way merchant-token fingerprint. If the shared cache is unavailable, it uses a
-validated local or stale record when allowed and otherwise fails closed with
+validated local or stale record when allowed (never after a signature mismatch)
+and otherwise fails closed with
 `MonoPublicKeyUnavailableException`; it never issues an uncoordinated `/pubkey`
 request and does not make later calls wait for a refresh that cannot happen.
 

@@ -29,6 +29,10 @@ codes. Redirect and webhook URLs can be passed as `null` when they are not neede
 when `webHookUrls` is present, both `chargeUrl` and `statusUrl` must be valid HTTP
 or HTTPS URLs.
 
+`createSubscription()` throws `MonoJsonException` when a successful response carries
+no `subscriptionId`. The subscription may still have been created, so do not repeat
+the call blindly.
+
 ## Status
 
 ```php

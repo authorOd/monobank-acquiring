@@ -3,27 +3,35 @@
 namespace Vladchornyi\Mono\Tests\Regression;
 
 use PHPUnit\Framework\TestCase;
+use Vladchornyi\Mono\Contracts\HttpClientInterface;
+use Vladchornyi\Mono\Contracts\PublicKeyCacheInterface;
 use Vladchornyi\Mono\Exceptions\MonoApiException;
+use Vladchornyi\Mono\Exceptions\MonoJsonException;
 use Vladchornyi\Mono\Exceptions\MonoPublicKeyUnavailableException;
+use Vladchornyi\Mono\Exceptions\MonoTransportException;
 use Vladchornyi\Mono\Http\CurlHttpClient;
 use Vladchornyi\Mono\Http\HttpResponse;
 use Vladchornyi\Mono\Models\BasketOrderItem;
 use Vladchornyi\Mono\Models\DiscountItem;
 use Vladchornyi\Mono\Models\InvoiceData;
 use Vladchornyi\Mono\Models\MerchantPaymInfoItem;
+use Vladchornyi\Mono\Models\SubscriptionData;
+use Vladchornyi\Mono\Models\WalletPaymentData;
 use Vladchornyi\Mono\MonoClient;
 use Vladchornyi\Mono\Services\WebhookService;
+use Vladchornyi\Mono\Support\SensitiveData;
 use Vladchornyi\Mono\Tests\Support\EcdsaKeys;
 use Vladchornyi\Mono\Tests\Support\FakeHttpClient;
+use Vladchornyi\Mono\Tests\Support\FaultInjectingPublicKeyCache;
 use Vladchornyi\Mono\Webhooks\ArrayPublicKeyCache;
 use Vladchornyi\Mono\Webhooks\CachedPublicKeyProvider;
 use Vladchornyi\Mono\Webhooks\WebhookPayload;
 use Vladchornyi\Mono\Webhooks\WebhookVerifier;
 
 /**
- * One test per defect that was reproduced during the 2.0 and 2.1 reviews. Test
- * names describe the defect; each test is the minimal reproduction and must keep
- * failing if the fix regresses.
+ * One test per defect that was reproduced during the 2.0, 2.1, and 2.2 reviews.
+ * Test names describe the defect; each test is the minimal reproduction and must
+ * keep failing if the fix regresses.
  */
 final class ReproducedDefectsTest extends TestCase
 {
@@ -286,6 +294,483 @@ final class ReproducedDefectsTest extends TestCase
             [],
             iterator_to_array($client->subscriptions()->iterateSubscriptionList('2026-07-01T10:00:00Z'), false)
         );
+    }
+
+    public function testGenuineWebhookWasRejectedWhenTheKeyWasPublishedWhileWaitingForAnotherWorker(): void
+    {
+        $this->requireOpenSsl();
+        [, $oldKey] = EcdsaKeys::pair();
+        [$privateKey, $newKey] = EcdsaKeys::pair();
+        $record = static fn (string $key, int $fetchedAt): string => json_encode(
+            ['version' => 1, 'key' => $key, 'fetchedAt' => $fetchedAt],
+            JSON_THROW_ON_ERROR
+        );
+
+        // Another worker holds the refresh lock. It publishes the rotated key and
+        // releases the lock right after this worker's first read while waiting.
+        $current = $record($oldKey, time() - 60);
+        $cache = new class ($current, $record($newKey, time())) implements PublicKeyCacheInterface {
+            private string $current;
+            private string $rotated;
+            private bool $waiting = false;
+            private bool $released = false;
+
+            public function __construct(string $current, string $rotated)
+            {
+                $this->current = $current;
+                $this->rotated = $rotated;
+            }
+
+            public function get(string $key): ?string
+            {
+                if ($key === 'rotation-race:refresh-lock') {
+                    return $this->released ? null : 'another-worker';
+                }
+
+                $record = $this->current;
+
+                if ($this->waiting) {
+                    $this->current = $this->rotated;
+                    $this->released = true;
+                }
+
+                return $record;
+            }
+
+            public function set(string $key, string $value, int $ttl): void
+            {
+            }
+
+            public function add(string $key, string $value, int $ttl): bool
+            {
+                $this->waiting = true;
+
+                return false;
+            }
+
+            public function setIfValue(
+                string $conditionKey,
+                string $expectedValue,
+                string $key,
+                string $value,
+                int $ttl
+            ): bool {
+                return false;
+            }
+
+            public function deleteIfValue(string $key, string $expectedValue): bool
+            {
+                return false;
+            }
+
+            public function delete(string $key): void
+            {
+            }
+        };
+        $http = new FakeHttpClient();
+        $webhooks = WebhookService::create(new CachedPublicKeyProvider(
+            (new MonoClient('token', self::BASE, $http))->pubkey(),
+            $cache,
+            cacheKey: 'rotation-race'
+        ));
+        $body = '{"invoiceId":"p2_1","status":"success"}';
+
+        self::assertTrue($webhooks->verify($body, EcdsaKeys::sign($body, $privateKey)));
+        self::assertCount(0, $http->requests);
+    }
+
+    /**
+     * The cached key predates a rotation and the current key cannot be fetched.
+     * The old key was returned as "refreshed", so the genuine webhook was
+     * reported as forged (400) instead of unverifiable (503).
+     *
+     * @dataProvider failedForcedRefreshes
+     */
+    public function testGenuineWebhookWasReportedAsForgedWhenTheRotatedKeyCouldNotBeFetched(
+        HttpClientInterface $http,
+        FaultInjectingPublicKeyCache $cache
+    ): void {
+        $this->requireOpenSsl();
+        [, $oldKey] = EcdsaKeys::pair();
+        [$privateKey] = EcdsaKeys::pair();
+        $cache->seed('failed-refresh', $this->keyRecord($oldKey, time() - 60));
+        $webhooks = WebhookService::create(new CachedPublicKeyProvider(
+            (new MonoClient('token', self::BASE, $http))->pubkey(),
+            $cache,
+            cacheKey: 'failed-refresh'
+        ));
+        $body = '{"invoiceId":"p2_1","status":"success"}';
+
+        $this->expectException(MonoPublicKeyUnavailableException::class);
+        $webhooks->parseVerified($body, EcdsaKeys::sign($body, $privateKey));
+    }
+
+    /**
+     * @return array<string, array{HttpClientInterface, FaultInjectingPublicKeyCache}>
+     */
+    public function failedForcedRefreshes(): array
+    {
+        $unreachable = new class implements HttpClientInterface {
+            public function send(string $method, string $url, array $headers = [], ?array $body = null): HttpResponse
+            {
+                throw new MonoTransportException('cURL error (28): timed out');
+            }
+        };
+        $outage = new \RuntimeException('cache is down');
+
+        return [
+            'network failure' => [$unreachable, new FaultInjectingPublicKeyCache()],
+            'API error' => [
+                new FakeHttpClient(new HttpResponse(503, '{}')),
+                new FaultInjectingPublicKeyCache(),
+            ],
+            'response without a key' => [
+                new FakeHttpClient(new HttpResponse(200, '{}')),
+                new FaultInjectingPublicKeyCache(),
+            ],
+            'shared cache outage' => [
+                new FakeHttpClient(),
+                (new FaultInjectingPublicKeyCache())->injectFault('add', $outage),
+            ],
+        ];
+    }
+
+    public function testRedeliveryWasReportedAsForgedDuringTheCooldownOfAFailedRefresh(): void
+    {
+        $this->requireOpenSsl();
+        [, $oldKey] = EcdsaKeys::pair();
+        [$privateKey, $newKey] = EcdsaKeys::pair();
+        $cache = new ArrayPublicKeyCache();
+        $cache->set('failed-refresh-cooldown', $this->keyRecord($oldKey, time() - 60), 3600);
+        $http = new FakeHttpClient(
+            new HttpResponse(503, '{}'),
+            new HttpResponse(200, json_encode(['key' => $newKey], JSON_THROW_ON_ERROR))
+        );
+        $webhooks = WebhookService::create(new CachedPublicKeyProvider(
+            (new MonoClient('token', self::BASE, $http))->pubkey(),
+            $cache,
+            minimumRefreshInterval: 1,
+            cacheKey: 'failed-refresh-cooldown'
+        ));
+        $body = '{"invoiceId":"p2_1","status":"success"}';
+        $xSign = EcdsaKeys::sign($body, $privateKey);
+
+        foreach (['/pubkey failed', 'cooldown'] as $delivery) {
+            try {
+                $webhooks->verify($body, $xSign);
+                self::fail("The delivery was judged with an outdated key: {$delivery}.");
+            } catch (MonoPublicKeyUnavailableException $exception) {
+                self::assertCount(1, $http->requests, $delivery);
+            }
+        }
+
+        usleep(1100000);
+        self::assertTrue($webhooks->verify($body, $xSign));
+    }
+
+    public function testGenuineWebhookWasReportedAsForgedWhenAnotherWorkersRefreshFailed(): void
+    {
+        $this->requireOpenSsl();
+        [, $oldKey] = EcdsaKeys::pair();
+        [$privateKey] = EcdsaKeys::pair();
+
+        // Another worker holds the lock at add() and releases it without publishing a key.
+        $cache = new FaultInjectingPublicKeyCache();
+        $cache->seed('other-refresh-failed', $this->keyRecord($oldKey, time() - 60));
+        $alwaysLocked = new class ($cache) implements PublicKeyCacheInterface {
+            private PublicKeyCacheInterface $cache;
+
+            public function __construct(PublicKeyCacheInterface $cache)
+            {
+                $this->cache = $cache;
+            }
+
+            public function get(string $key): ?string
+            {
+                return $this->cache->get($key);
+            }
+
+            public function set(string $key, string $value, int $ttl): void
+            {
+                $this->cache->set($key, $value, $ttl);
+            }
+
+            public function add(string $key, string $value, int $ttl): bool
+            {
+                return false;
+            }
+
+            public function setIfValue(
+                string $conditionKey,
+                string $expectedValue,
+                string $key,
+                string $value,
+                int $ttl
+            ): bool {
+                return $this->cache->setIfValue($conditionKey, $expectedValue, $key, $value, $ttl);
+            }
+
+            public function deleteIfValue(string $key, string $expectedValue): bool
+            {
+                return $this->cache->deleteIfValue($key, $expectedValue);
+            }
+
+            public function delete(string $key): void
+            {
+                $this->cache->delete($key);
+            }
+        };
+        $webhooks = WebhookService::create(new CachedPublicKeyProvider(
+            (new MonoClient('token', self::BASE, new FakeHttpClient()))->pubkey(),
+            $alwaysLocked,
+            cacheKey: 'other-refresh-failed'
+        ));
+        $body = '{"invoiceId":"p2_1","status":"success"}';
+
+        $this->expectException(MonoPublicKeyUnavailableException::class);
+        $webhooks->verify($body, EcdsaKeys::sign($body, $privateKey));
+    }
+
+    private function keyRecord(string $key, int $fetchedAt): string
+    {
+        return json_encode(['version' => 1, 'key' => $key, 'fetchedAt' => $fetchedAt], JSON_THROW_ON_ERROR);
+    }
+
+    /**
+     * @dataProvider receiptFailures
+     * @param HttpResponse|MonoTransportException $failure
+     */
+    public function testReceiptEmailWasSentAgainOnEveryRetry($failure): void
+    {
+        $this->requireCurl();
+        $http = $this->failingCurlClient($failure);
+        $mono = new MonoClient('token', self::BASE, $http);
+
+        try {
+            $mono->invoices()->getReceipt('p2_1', 'buyer@example.com');
+            self::fail('No exception');
+        } catch (MonoApiException | MonoTransportException $exception) {
+            self::assertSame(1, $http->attempts, 'every attempt can deliver another e-mail to the buyer');
+        }
+
+        $http->attempts = 0;
+
+        try {
+            $mono->invoices()->getReceipt('p2_1');
+            self::fail('No exception');
+        } catch (MonoApiException | MonoTransportException $exception) {
+            self::assertSame(3, $http->attempts, 'a receipt request without an e-mail stays retryable');
+        }
+    }
+
+    /** @return array<string, array{HttpResponse|MonoTransportException}> */
+    public function receiptFailures(): array
+    {
+        return [
+            'retryable status' => [new HttpResponse(503, '{}')],
+            'transport failure' => [new MonoTransportException('connection reset')],
+        ];
+    }
+
+    /**
+     * @dataProvider dumpFunctions
+     * @param callable(mixed): string $dump
+     */
+    public function testMerchantAndCardTokensWereVisibleInObjectDumps(callable $dump): void
+    {
+        $mono = new MonoClient('SECRET-MERCHANT', self::BASE, new FakeHttpClient());
+        $mono->invoices();
+        @$mono->webhooks();
+
+        $payment = new WalletPaymentData('SECRET-CARD', 500, 980, WalletPaymentData::INITIATION_CLIENT);
+        $event = WebhookPayload::fromArray([
+            'invoiceId' => 'p2_1',
+            'walletData' => ['cardToken' => 'SECRET-CARD', 'status' => 'created'],
+        ]);
+
+        // Trace arguments are covered by SensitiveParameterTest; PHP < 8.2 cannot hide them.
+        $ignoreArguments = ini_set('zend.exception_ignore_args', '1');
+
+        try {
+            // A separate client: FakeHttpClient records the raw request headers.
+            $failing = new MonoClient('token', self::BASE, new FakeHttpClient(new HttpResponse(400, '{}')));
+            $failing->wallet()->deleteCard('SECRET-CARD');
+            self::fail('No exception');
+        } catch (MonoApiException $exception) {
+            self::assertStringContainsString('SECRET-CARD', $exception->getUrl());
+        } finally {
+            ini_set('zend.exception_ignore_args', (string) $ignoreArguments);
+        }
+
+        $dumps = [
+            'client' => $dump($mono),
+            'service' => $dump($mono->wallet()),
+            'payment' => $dump($payment),
+            'webhook payload' => $dump($event),
+            'exception' => $dump($exception),
+        ];
+
+        foreach ($dumps as $subject => $output) {
+            self::assertStringNotContainsString('SECRET', $output, $subject);
+            self::assertStringContainsString('[redacted]', rawurldecode($output), $subject);
+        }
+
+        self::assertStringContainsString('p2_1', $dumps['webhook payload'], 'other values stay visible');
+        self::assertSame('SECRET-CARD', $payment->toArray()['cardToken'], 'only the dump is redacted');
+        self::assertSame('SECRET-CARD', $event->get('walletData.cardToken'));
+    }
+
+    /** @return array<string, array{callable(mixed): string}> */
+    public function dumpFunctions(): array
+    {
+        return [
+            'print_r' => [static fn ($value): string => print_r($value, true)],
+            'var_dump' => [static function ($value): string {
+                ob_start();
+                var_dump($value);
+
+                return (string) ob_get_clean();
+            }],
+        ];
+    }
+
+    /**
+     * @dataProvider createdResponsesWithoutAnId
+     * @param callable(MonoClient): mixed $call
+     */
+    public function testCreateCallReturnedASuccessfulResponseWithoutAnId(
+        callable $call,
+        string $field,
+        string $body
+    ): void {
+        $mono = new MonoClient('token', self::BASE, new FakeHttpClient(new HttpResponse(200, $body)));
+
+        $this->expectException(MonoJsonException::class);
+        $this->expectExceptionMessage($field);
+        $call($mono);
+    }
+
+    /** @return iterable<string, array{callable(MonoClient): mixed, string, string}> */
+    public function createdResponsesWithoutAnId(): iterable
+    {
+        $calls = [
+            'createInvoice' => ['invoiceId', static fn (MonoClient $m) => $m->invoices()->createInvoice(
+                new InvoiceData(100)
+            )],
+            'createSubscription' => ['subscriptionId', static fn (MonoClient $m) => $m->subscriptions()
+                ->createSubscription(new SubscriptionData(100, 980, null, null, '1m'))],
+            'payByToken' => ['invoiceId', static fn (MonoClient $m) => $m->wallet()->payByToken(
+                new WalletPaymentData('card-token', 100, 980, WalletPaymentData::INITIATION_MERCHANT)
+            )],
+        ];
+
+        foreach ($calls as $name => [$field, $call]) {
+            yield "{$name}: empty body" => [$call, $field, ''];
+            yield "{$name}: empty object" => [$call, $field, '{}'];
+            yield "{$name}: blank id" => [$call, $field, '{"' . $field . '":" "}'];
+            yield "{$name}: non-string id" => [$call, $field, '{"' . $field . '":null}'];
+        }
+    }
+
+    public function testNumericMetadataKeysWereRejected(): void
+    {
+        // PHP turns the array key '123' into the integer 123.
+        $info = new MerchantPaymInfoItem(metadata: ['123' => 'order', '-5' => 'shift', 'source' => 'web']);
+
+        self::assertStringContainsString(
+            '"metadata":{"123":"order","-5":"shift","source":"web"}',
+            (string) json_encode($info->toArray(), self::ENCODE_FLAGS)
+        );
+    }
+
+    public function testUrlQueryDependedOnTheArgSeparatorIniSetting(): void
+    {
+        $previous = ini_set('arg_separator.output', '&amp;');
+
+        try {
+            $http = new FakeHttpClient(new HttpResponse(200, '{}'));
+            (new MonoClient('token', self::BASE, $http))->statements()->getStatement(100, 200);
+
+            self::assertSame(self::BASE . '/statement?from=100&to=200', $http->requests[0]['url']);
+            self::assertSame(
+                self::BASE . '/statement?from=100&to=200',
+                SensitiveData::sanitizeUrl(self::BASE . '/statement?from=100&to=200')
+            );
+        } finally {
+            ini_set('arg_separator.output', (string) $previous);
+        }
+    }
+
+    public function testSafeUrlLeakedTheEmailWhenTheInputSeparatorWasChanged(): void
+    {
+        // arg_separator.input can only be set at startup, so the check needs its own process.
+        $script = <<<'PHP'
+            require $argv[1];
+            $url = 'https://example.test/invoice/receipt?invoiceId=p2_1&email=secret%40example.com';
+            $exception = new Vladchornyi\Mono\Exceptions\MonoApiException(400, 'GET', $url, '{}');
+            echo json_encode([
+                'separator' => ini_get('arg_separator.input'),
+                'safeUrl' => $exception->getSafeUrl(),
+                'context' => $exception->getSafeContext()['safe_url'],
+            ]);
+            PHP;
+        $process = proc_open(
+            [PHP_BINARY, '-d', 'arg_separator.input=;', '-r', $script, dirname(__DIR__, 2) . '/vendor/autoload.php'],
+            [1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+            $pipes
+        );
+        self::assertIsResource($process);
+        $output = (string) stream_get_contents($pipes[1]);
+        $errors = (string) stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        self::assertSame(0, proc_close($process), $errors);
+
+        $safeUrl = 'https://example.test/invoice/receipt?invoiceId=p2_1&email=%5Bredacted%5D';
+        self::assertSame(
+            ['separator' => ';', 'safeUrl' => $safeUrl, 'context' => $safeUrl],
+            json_decode($output, true, 512, JSON_THROW_ON_ERROR)
+        );
+    }
+
+    /**
+     * @param HttpResponse|MonoTransportException $failure
+     * @return CurlHttpClient&object{attempts: int}
+     */
+    private function failingCurlClient($failure): CurlHttpClient
+    {
+        return new class ($failure) extends CurlHttpClient {
+            public int $attempts = 0;
+
+            /** @var HttpResponse|MonoTransportException */
+            private $failure;
+
+            /** @param HttpResponse|MonoTransportException $failure */
+            public function __construct($failure)
+            {
+                parent::__construct(['max_retries' => 2, 'retry_delay_ms' => 0, 'max_retry_delay_ms' => 0]);
+                $this->failure = $failure;
+            }
+
+            /** @param array<string, string> $headers */
+            protected function execute(string $method, string $url, array $headers, ?string $json): HttpResponse
+            {
+                ++$this->attempts;
+
+                if ($this->failure instanceof MonoTransportException) {
+                    throw $this->failure;
+                }
+
+                return $this->failure;
+            }
+        };
+    }
+
+    private function requireCurl(): void
+    {
+        if (!extension_loaded('curl')) {
+            self::markTestSkipped('cURL is not installed.');
+        }
     }
 
     private function requireOpenSsl(): void

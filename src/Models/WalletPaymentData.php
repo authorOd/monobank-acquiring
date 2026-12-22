@@ -4,6 +4,7 @@ namespace Vladchornyi\Mono\Models;
 
 use InvalidArgumentException;
 use Vladchornyi\Mono\Support\InputValidator;
+use Vladchornyi\Mono\Support\SensitiveData;
 
 /**
  * Request body for POST /api/merchant/wallet/payment (payment by card token).
@@ -42,6 +43,16 @@ class WalletPaymentData
         $this->paymentType = $paymentType;
 
         $this->validate();
+    }
+
+    /**
+     * Keeps the card token out of print_r(), var_dump(), and dump().
+     *
+     * @return array<string, mixed>
+     */
+    public function __debugInfo(): array
+    {
+        return ["\0*\0cardToken" => SensitiveData::mask($this->cardToken)] + (array) $this;
     }
 
     protected function validate(): void

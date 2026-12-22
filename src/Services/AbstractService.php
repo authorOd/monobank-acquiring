@@ -7,6 +7,7 @@ use Vladchornyi\Mono\Exceptions\MonoApiException;
 use Vladchornyi\Mono\Exceptions\MonoJsonException;
 use Vladchornyi\Mono\Http\CurlHttpClient;
 use Vladchornyi\Mono\Support\InputValidator;
+use Vladchornyi\Mono\Support\SensitiveData;
 
 abstract class AbstractService
 {
@@ -42,6 +43,16 @@ abstract class AbstractService
         $this->baseUrl = rtrim($baseUrl, '/');
         $this->httpClient = $httpClient ?? new CurlHttpClient($httpOptions);
         $this->defaultHeaders = $defaultHeaders;
+    }
+
+    /**
+     * Keeps the merchant token out of print_r(), var_dump(), and dump().
+     *
+     * @return array<string, mixed>
+     */
+    public function __debugInfo(): array
+    {
+        return ["\0*\0apiKey" => SensitiveData::mask($this->apiKey)] + (array) $this;
     }
 
     /**
@@ -105,6 +116,24 @@ abstract class AbstractService
     }
 
     /**
+     * Guards calls that create something: without its id the caller could neither
+     * track nor cancel it. Other missing fields do not throw, so the id is never lost.
+     *
+     * @param array<array-key, mixed> $response
+     * @return array<array-key, mixed>
+     */
+    protected function requireId(array $response, string $field, string $consequence): array
+    {
+        $id = $response[$field] ?? null;
+
+        if (!is_string($id) || trim($id) === '') {
+            throw new MonoJsonException("Monobank accepted the request but returned no {$field}; {$consequence}.");
+        }
+
+        return $response;
+    }
+
+    /**
      * @param array<string, mixed> $query
      */
     protected function buildUrl(string $endpoint = '', #[\SensitiveParameter] array $query = []): string
@@ -118,7 +147,8 @@ abstract class AbstractService
 
         $separator = str_contains($url, '?') ? '&' : '?';
 
-        return $url . $separator . http_build_query($query);
+        // Explicit '&': the default separator comes from the arg_separator.output ini setting.
+        return $url . $separator . http_build_query($query, '', '&');
     }
 
     /**

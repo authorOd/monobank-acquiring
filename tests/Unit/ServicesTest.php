@@ -15,7 +15,7 @@ final class ServicesTest extends TestCase
 {
     public function testEveryCoreServiceBuildsItsDocumentedRequest(): void
     {
-        $responses = array_fill(0, 21, new HttpResponse(200, '{}'));
+        $responses = array_fill(0, 21, new HttpResponse(200, '{"invoiceId":"p2_1","subscriptionId":"s2_1"}'));
         $http = new FakeHttpClient(...$responses);
         $client = new MonoClient('token', 'https://example.test/api/merchant', $http);
 
@@ -75,6 +75,14 @@ final class ServicesTest extends TestCase
         self::assertNull($http->requests[20]['body']);
     }
 
+    public function testCreatedInvoiceWithoutAPageUrlStillReturnsItsId(): void
+    {
+        $http = new FakeHttpClient(new HttpResponse(200, '{"invoiceId":"p2_1"}'));
+        $client = new MonoClient('token', 'https://example.test/api/merchant', $http);
+
+        self::assertSame(['invoiceId' => 'p2_1'], $client->invoices()->createInvoice(new InvoiceData(100)));
+    }
+
     public function testWalletPaymentSendsDocumentedBody(): void
     {
         $http = new FakeHttpClient(new HttpResponse(200, '{"invoiceId":"p2_9","status":"processing"}'));
@@ -107,7 +115,10 @@ final class ServicesTest extends TestCase
 
     public function testCmsHeadersAreSentWhenConfigured(): void
     {
-        $http = new FakeHttpClient(new HttpResponse(200, '{}'), new HttpResponse(200, '{}'));
+        $http = new FakeHttpClient(
+            new HttpResponse(200, '{"invoiceId":"p2_1","pageUrl":"https://pay.test"}'),
+            new HttpResponse(200, '{}')
+        );
         $client = new MonoClient('token', 'https://example.test/api/merchant', $http, [
             MonoClient::OPTION_CMS_NAME => 'ExampleCMS',
             MonoClient::OPTION_CMS_VERSION => '4.2.0',

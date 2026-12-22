@@ -3,7 +3,7 @@
 ## Install
 
 ```bash
-composer require vladchornyi/mono:^2.1
+composer require vladchornyi/mono:^2.2
 ```
 
 ## Create a Client
@@ -44,14 +44,17 @@ The `cms_name` and `cms_version` keys (see `MonoClient::OPTION_CMS_NAME` and
 Retries are enabled only for idempotent methods (`GET`, `HEAD`, and `OPTIONS` by
 default) and the `429`, `502`, `503`, and `504` statuses. `Retry-After` is honored
 up to `max_retry_delay_ms`. POST requests are never retried unless you explicitly
-change `retry_methods` and accept the idempotency risk.
+change `retry_methods` and accept the idempotency risk. A receipt request with an
+`email` is a GET, but it is never retried, because every attempt can send another
+e-mail.
 
 ## Inject a Custom HTTP Client
 
 Use `HttpClientInterface` when you need framework-level HTTP instrumentation,
 mocking, tracing, or custom retry behavior.
 
-When a custom client is injected, `ext-curl` is not required.
+When a custom client is injected, `ext-curl` is not required. If it retries
+requests itself, exclude `GET /invoice/receipt` with an `email` parameter.
 
 ```php
 use Vladchornyi\Mono\Contracts\HttpClientInterface;

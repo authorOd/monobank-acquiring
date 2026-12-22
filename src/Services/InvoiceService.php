@@ -3,6 +3,7 @@
 namespace Vladchornyi\Mono\Services;
 
 use InvalidArgumentException;
+use Vladchornyi\Mono\Exceptions\MonoJsonException;
 use Vladchornyi\Mono\Models\InvoiceData;
 use Vladchornyi\Mono\Support\InputValidator;
 
@@ -10,10 +11,15 @@ class InvoiceService extends AbstractService
 {
     /**
      * @return array<string, mixed>
+     * @throws MonoJsonException when a 2xx response carries no `invoiceId`
      */
     public function createInvoice(InvoiceData $invoiceData): array
     {
-        return $this->sendRequest('POST', '/create', $invoiceData->toArray());
+        return $this->requireId(
+            $this->sendRequest('POST', '/create', $invoiceData->toArray()),
+            'invoiceId',
+            'the invoice may have been created'
+        );
     }
 
     /**
@@ -120,6 +126,8 @@ class InvoiceService extends AbstractService
 
     /**
      * Payment receipt as a base64-encoded PDF (`file`); optionally e-mails it.
+     * CurlHttpClient does not retry the request when `$email` is set, because
+     * every attempt can send another message.
      *
      * @return array<string, mixed>
      */

@@ -68,6 +68,17 @@ class WebhookPayload
         return new self($data);
     }
 
+    /**
+     * Keeps card tokens and other sensitive values out of print_r(), var_dump(),
+     * and dump(). toArray() and get() still return the raw payload.
+     *
+     * @return array<string, mixed>
+     */
+    public function __debugInfo(): array
+    {
+        return ["\0*\0data" => $this->safeArray()] + (array) $this;
+    }
+
     public function type(): string
     {
         if ($this->subscriptionId() !== null && $this->invoiceId() !== null) {

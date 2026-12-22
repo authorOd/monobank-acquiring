@@ -51,7 +51,7 @@ final class OpenApiContractTest extends TestCase
      */
     public function testRequestMatchesTheSpecification(callable $call, string $method, string $path): void
     {
-        $http = new FakeHttpClient(new HttpResponse(200, '{}'));
+        $http = new FakeHttpClient(new HttpResponse(200, '{"invoiceId":"p2_1","subscriptionId":"s2_1"}'));
         $call(new MonoClient('token', self::BASE, $http));
 
         self::assertCount(1, $http->requests);

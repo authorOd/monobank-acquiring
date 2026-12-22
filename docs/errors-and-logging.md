@@ -6,10 +6,12 @@ The SDK throws structured exceptions:
 
 - `MonoApiException` - non-2xx Monobank API response.
 - `MonoTransportException` - cURL or network failure.
-- `MonoJsonException` - JSON encode/decode failure.
+- `MonoJsonException` - JSON encode/decode failure, or a create or charge call
+  that succeeded without returning an `invoiceId` or `subscriptionId`.
 - `MonoWebhookException` - invalid webhook signature, public key, or payload.
 - `MonoPublicKeyUnavailableException` - a `MonoWebhookException` subclass: the
-  Monobank public key could not be obtained, so the signature was not checked.
+  Monobank public key could not be obtained, so the signature was not checked
+  against the current key.
   Respond with a retryable status (503) instead of 400. See
   [Webhooks](webhooks.md#verify-and-parse).
 
@@ -47,6 +49,15 @@ PHP 8.0 and 8.1 ignore the attribute. On those versions set
 `zend.exception_ignore_args=On` in production. If you implement
 `HttpClientInterface`, repeat `#[\SensitiveParameter]` on `$url`, `$headers`, and
 `$body`, because PHP does not inherit parameter attributes.
+
+## Object Dumps
+
+`print_r()`, `var_dump()`, and Symfony/Laravel `dump()` show `[redacted]` instead of
+the merchant token in `MonoClient` and its services, the card token in
+`WalletPaymentData`, sensitive fields of `WebhookPayload`, and sensitive query values
+in the `MonoApiException` URL. `var_export()`, `serialize()`, array casts, and
+`toArray()` still return raw values, so do not log their output. `walletId` in
+`SaveCardData` and `customerEmails` in `MerchantPaymInfoItem` are not redacted.
 
 ## Safe Logging
 

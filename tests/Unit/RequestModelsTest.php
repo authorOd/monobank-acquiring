@@ -271,6 +271,31 @@ final class RequestModelsTest extends TestCase
         new MerchantPaymInfoItem(metadata: $metadata);
     }
 
+    /**
+     * @dataProvider invalidMetadataProvider
+     * @param array<array-key, mixed> $metadata
+     */
+    public function testInvalidMetadataNamesTheProblem(array $metadata, string $message): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage($message);
+
+        new MerchantPaymInfoItem(metadata: $metadata);
+    }
+
+    /** @return array<string, array{array<array-key, mixed>, string}> */
+    public function invalidMetadataProvider(): array
+    {
+        return [
+            // json_encode() would turn these into a JSON list instead of an object.
+            'list' => [['web', 'mobile'], 'not a list'],
+            'single zero key' => [['0' => 'web'], 'not a list'],
+            'empty key' => [['' => 'web'], 'keys must not be empty'],
+            'integer value' => [['order' => 123], 'value for key "order" must be a string'],
+            'integer value under a numeric key' => [['42' => 123], 'value for key "42" must be a string'],
+        ];
+    }
+
     public function testSparseAndFilteredArraysStillEncodeAsJsonLists(): void
     {
         $discounts = [

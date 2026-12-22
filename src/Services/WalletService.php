@@ -2,6 +2,7 @@
 
 namespace Vladchornyi\Mono\Services;
 
+use Vladchornyi\Mono\Exceptions\MonoJsonException;
 use Vladchornyi\Mono\Models\WalletPaymentData;
 use Vladchornyi\Mono\Support\InputValidator;
 
@@ -27,10 +28,15 @@ class WalletService extends AbstractService
      * Charge a saved card token (merchant- or client-initiated payment).
      *
      * @return array<string, mixed>
+     * @throws MonoJsonException when a 2xx response carries no `invoiceId`
      */
     public function payByToken(WalletPaymentData $paymentData): array
     {
-        return $this->sendRequest('POST', '/payment', $paymentData->toArray());
+        return $this->requireId(
+            $this->sendRequest('POST', '/payment', $paymentData->toArray()),
+            'invoiceId',
+            'the card may have been charged'
+        );
     }
 
     /**

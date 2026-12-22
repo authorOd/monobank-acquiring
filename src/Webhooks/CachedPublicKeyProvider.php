@@ -126,11 +126,13 @@ final class CachedPublicKeyProvider implements PublicKeyProviderInterface
         }
 
         if ($lock === false) {
-            return $this->staleKeyOrThrow(
+            return $this->keyAfterFailedRefresh(
                 $record,
                 $now,
+                $forced,
                 new MonoPublicKeyUnavailableException(
-                    'The shared public-key cache is unavailable and no cached key is available.'
+                    'The shared public-key cache is unavailable'
+                    . ($record === null ? ' and no cached key is available.' : '.')
                 )
             );
         }
@@ -151,20 +153,20 @@ final class CachedPublicKeyProvider implements PublicKeyProviderInterface
                 : self::TTL_REFRESH_COOLDOWN_SUFFIX;
 
             if (!$this->acquireCooldown($cooldownSuffix)) {
-                return $this->cachedKeyOrThrow($current ?? $record, $now);
+                return $this->cachedKeyOrThrow($current ?? $record, $now, $forced);
             }
 
             try {
-                return $this->fetchAndStore($now, $lock);
+                return $this->fetchAndStore($now, $lock, $forced);
             } catch (MonoException $exception) {
-                return $this->staleKeyOrThrow($current ?? $record, $now, $exception);
+                return $this->keyAfterFailedRefresh($current ?? $record, $now, $forced, $exception);
             }
         } finally {
             $this->releaseGuard(self::REFRESH_LOCK_SUFFIX, $lock);
         }
     }
 
-    private function fetchAndStore(int $now, string $owner): string
+    private function fetchAndStore(int $now, string $owner, bool $forced): string
     {
         $response = $this->pubkeyService->get();
         $key = $response['key'] ?? null;
@@ -208,6 +210,11 @@ final class CachedPublicKeyProvider implements PublicKeyProviderInterface
 
         if (!$published) {
             $winner = $this->loadRecord();
+
+            if ($forced && !$this->isRecentlyFetched($winner, $now)) {
+                $winner = null;
+            }
+
             return $this->staleKeyOrThrow(
                 $winner,
                 time(),
@@ -352,14 +359,15 @@ final class CachedPublicKeyProvider implements PublicKeyProviderInterface
 
         do {
             usleep($this->refreshPollMilliseconds * 1000);
+            $refreshInProgress = $this->guardExists(self::REFRESH_LOCK_SUFFIX);
             $current = $this->loadRecord();
 
             if ($current !== null && $this->recordChanged($record, $current)) {
                 return $current['key'];
             }
 
-            if (!$this->guardExists(self::REFRESH_LOCK_SUFFIX)) {
-                return $this->cachedKeyOrThrow($current ?? $record, $now);
+            if (!$refreshInProgress) {
+                return $this->cachedKeyOrThrow($current ?? $record, $now, $forced);
             }
         } while (microtime(true) < $deadline);
 
@@ -409,15 +417,64 @@ final class CachedPublicKeyProvider implements PublicKeyProviderInterface
     }
 
     /**
+     * The key to use when no refresh was attempted because another one ran recently.
+     *
+     * A forced refresh follows a signature mismatch, so the caller treats the
+     * returned key as current and a second mismatch as a forgery. That holds only
+     * for a key fetched within the cooldown; an older one means the refresh that
+     * started the cooldown failed.
+     *
      * @param array{key: string, fetchedAt: int}|null $record
      */
-    private function cachedKeyOrThrow(?array $record, int $now): string
+    private function cachedKeyOrThrow(?array $record, int $now, bool $forced): string
     {
-        return $this->staleKeyOrThrow(
+        $key = $this->staleKeyOrThrow(
             $record,
             $now,
             new MonoPublicKeyUnavailableException('Public-key refresh is rate limited and no cached key is available.')
         );
+
+        if ($forced && !$this->isRecentlyFetched($record, $now)) {
+            throw new MonoPublicKeyUnavailableException(
+                'Public-key refresh is rate limited and the cached key may be outdated.'
+            );
+        }
+
+        return $key;
+    }
+
+    /**
+     * A TTL refresh may fall back to the stale key: a signature that matches it is
+     * still genuine. A forced refresh may not, because that key has already failed
+     * to verify the signature and may simply be outdated.
+     *
+     * @param array{key: string, fetchedAt: int}|null $record
+     */
+    private function keyAfterFailedRefresh(
+        ?array $record,
+        int $now,
+        bool $forced,
+        MonoException $exception
+    ): string {
+        $key = $this->staleKeyOrThrow($record, $now, $exception);
+
+        if ($forced) {
+            throw new MonoPublicKeyUnavailableException(
+                'The cached public key may be outdated and could not be refreshed: ' . $exception->getMessage(),
+                0,
+                $exception
+            );
+        }
+
+        return $key;
+    }
+
+    /**
+     * @param array{key: string, fetchedAt: int}|null $record
+     */
+    private function isRecentlyFetched(?array $record, int $now): bool
+    {
+        return $record !== null && $now - $record['fetchedAt'] <= $this->minimumRefreshInterval;
     }
 
     private function deleteInvalidCacheRecord(string $serialized): void

@@ -15,6 +15,7 @@ use Vladchornyi\Mono\Services\SubscriptionService;
 use Vladchornyi\Mono\Services\WalletService;
 use Vladchornyi\Mono\Services\WebhookService;
 use Vladchornyi\Mono\Support\InputValidator;
+use Vladchornyi\Mono\Support\SensitiveData;
 use Vladchornyi\Mono\Webhooks\ArrayPublicKeyCache;
 use Vladchornyi\Mono\Webhooks\CachedPublicKeyProvider;
 
@@ -68,6 +69,16 @@ class MonoClient
         $this->httpClient = $httpClient ?? new CurlHttpClient($httpOptions);
         $this->publicKeyProvider = $publicKeyProvider;
         $this->publicKeyCache = $publicKeyCache;
+    }
+
+    /**
+     * Keeps the merchant token out of print_r(), var_dump(), and dump().
+     *
+     * @return array<string, mixed>
+     */
+    public function __debugInfo(): array
+    {
+        return ["\0*\0apiKey" => SensitiveData::mask($this->apiKey)] + (array) $this;
     }
 
     public function invoices(): InvoiceService

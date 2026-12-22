@@ -49,6 +49,17 @@ class MonoApiException extends MonoException
         $this->responseHeaders = $responseHeaders;
     }
 
+    /**
+     * Keeps card tokens, wallet ids, and e-mails from the request URL out of
+     * print_r(), var_dump(), and dump(). getUrl() still returns the raw URL.
+     *
+     * @return array<string, mixed>
+     */
+    public function __debugInfo(): array
+    {
+        return ["\0*\0url" => $this->getSafeUrl()] + (array) $this;
+    }
+
     public function getStatusCode(): int
     {
         return $this->statusCode;

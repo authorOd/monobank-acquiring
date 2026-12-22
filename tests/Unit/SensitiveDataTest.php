@@ -164,4 +164,29 @@ final class SensitiveDataTest extends TestCase
         self::assertSame('/api/merchant/wallet/card', SensitiveData::urlPath($url));
         self::assertSame('https://example.test/path', SensitiveData::sanitizeUrl('https://example.test/path'));
     }
+
+    /**
+     * @dataProvider queryProvider
+     */
+    public function testSanitizeUrlRecognizesEveryFormOfASensitiveParameter(string $query, string $expected): void
+    {
+        self::assertSame(
+            'https://example.test/path?' . $expected,
+            SensitiveData::sanitizeUrl('https://example.test/path?' . $query)
+        );
+    }
+
+    /** @return array<string, array{string, string}> */
+    public function queryProvider(): array
+    {
+        return [
+            'encoded name' => ['%65mail=a%40b.io', '%65mail=%5Bredacted%5D'],
+            'nested name' => ['walletData[cardToken]=abc&x=1', 'walletData[cardToken]=%5Bredacted%5D&x=1'],
+            'list name' => ['customerEmails%5B%5D=a%40b.io', 'customerEmails%5B%5D=%5Bredacted%5D'],
+            'repeated name' => ['email=a%40b.io&email=c%40d.io', 'email=%5Bredacted%5D&email=%5Bredacted%5D'],
+            'value with an equals sign' => ['cardToken=abc==&x=1', 'cardToken=%5Bredacted%5D&x=1'],
+            'value with a semicolon' => ['cardToken=abc;def', 'cardToken=%5Bredacted%5D'],
+            'nothing sensitive' => ['invoiceId=p2+1&flag', 'invoiceId=p2+1&flag'],
+        ];
+    }
 }

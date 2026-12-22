@@ -96,13 +96,14 @@ class CurlHttpClient implements HttpClientInterface
         }
 
         $json = $this->encodeBody($body);
+        $repeatable = !$this->sendsReceiptEmail($url);
         $attempt = 0;
 
         while (true) {
             try {
                 $response = $this->execute($method, $url, $headers, $json);
             } catch (MonoTransportException $e) {
-                if (!$this->canRetry($method, $attempt)) {
+                if (!$repeatable || !$this->canRetry($method, $attempt)) {
                     throw $e;
                 }
 
@@ -111,7 +112,7 @@ class CurlHttpClient implements HttpClientInterface
                 continue;
             }
 
-            if (!$this->shouldRetryResponse($method, $response, $attempt)) {
+            if (!$repeatable || !$this->shouldRetryResponse($method, $response, $attempt)) {
                 return $response;
             }
 
@@ -337,6 +338,17 @@ class CurlHttpClient implements HttpClientInterface
     protected function canRetry(string $method, int $attempt): bool
     {
         return $attempt < $this->maxRetries && in_array($method, $this->retryMethods, true);
+    }
+
+    /**
+     * `/invoice/receipt` with an `email` parameter makes Monobank send an e-mail.
+     * It is a GET, but a repeated attempt can deliver the message twice. The check
+     * lives in the transport so that decorators around this client are covered too.
+     */
+    private function sendsReceiptEmail(#[\SensitiveParameter] string $url): bool
+    {
+        return str_ends_with((string) parse_url($url, PHP_URL_PATH), '/invoice/receipt')
+            && preg_match('/(?:^|&)email=/', (string) parse_url($url, PHP_URL_QUERY)) === 1;
     }
 
     protected function waitBeforeRetry(int $attempt, ?string $retryAfter): void

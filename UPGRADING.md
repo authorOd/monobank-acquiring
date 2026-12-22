@@ -1,3 +1,31 @@
+# Upgrading from 2.1 to 2.2
+
+2.2 is a robustness and security release. No existing public method changed its
+signature, but some calls now throw where they used to return an unusable or
+misleading result.
+
+1. **`createInvoice()`, `createSubscription()`, and `payByToken()` throw
+   `MonoJsonException`** when Monobank answers 2xx without an `invoiceId`
+   (`subscriptionId` for subscriptions). The operation may have succeeded, so do not
+   repeat the call blindly: a second `payByToken()` can charge the card twice. HTTP
+   fakes in your tests that answer `{}` must return the id.
+2. **`verify()` and `refreshPublicKey()` throw `MonoPublicKeyUnavailableException`**
+   when the signature does not match the cached key and a newer key could not be
+   fetched. In 2.1 `verify()` returned `false` and `refreshPublicKey()` returned the
+   old key, so a genuine webhook looked forged. Answer 503. Handlers that already
+   catch this exception need no change; code that only checks the boolean result of
+   `verify()` must catch it.
+3. **`getReceipt()` with an `email` is sent once.** `CurlHttpClient` no longer
+   retries it, because every attempt can send another e-mail, so a 503 or a network
+   failure reaches your code at once. A custom `HttpClientInterface` implementation
+   that retries requests should also exclude `GET /invoice/receipt` with an `email`
+   parameter.
+4. **Subclasses that define `__debugInfo()`** must declare the `array` return type:
+   `MonoClient`, `AbstractService`, `WalletPaymentData`, `WebhookPayload`, and
+   `MonoApiException` now define `__debugInfo(): array` to hide tokens in dumps. PHP
+   reports an incompatible override as a fatal error. Call the parent method to keep
+   the redaction.
+
 # Upgrading from 2.0 to 2.1
 
 2.1 is a security and robustness release. Every 2.0 call keeps its signature
@@ -68,7 +96,8 @@ Changes are grouped into **breaking** (1.x code behaves differently or fails),
 
 ## Migration Route
 
-1. `composer require vladchornyi/mono:^2.0`.
+1. `composer require vladchornyi/mono:^2.0`. This installs the latest 2.x release, so
+   read the 2.1 and 2.2 sections above as well.
 2. Run your test suite. A 1.x integration that only creates invoices, polls
    status, and verifies webhooks through `MonoClient::webhooks()` needs **no code
    changes for valid requests**; discount values must be multiples of `0.01`
@@ -108,7 +137,7 @@ Changes are grouped into **breaking** (1.x code behaves differently or fails),
 
 | Setup | 1.x | 2.0 |
 | --- | --- | --- |
-| `MonoClient` without `publicKeyCache` / `publicKeyProvider`, `->webhooks()->verify($body, $xSign)` | Fetched `/pubkey` on every verification | Works. Key cached in `ArrayPublicKeyCache::processShared()` (one store per process, isolated per base URL and token). One `E_USER_DEPRECATED` per process. On signature mismatch: one rate-limited refresh, then `false`. **Removed in 3.0.** |
+| `MonoClient` without `publicKeyCache` / `publicKeyProvider`, `->webhooks()->verify($body, $xSign)` | Fetched `/pubkey` on every verification | Works. Key cached in `ArrayPublicKeyCache::processShared()` (one store per process, isolated per base URL and token). One `E_USER_DEPRECATED` per process. On signature mismatch: one rate-limited refresh, then `false` (since 2.2 an exception if that refresh fails). **Removed in 3.0.** |
 | `MonoClient` with shared `publicKeyCache` (Redis etc.) | not available | Works. Cross-worker refresh lease and cooldown; no deprecation. Recommended for PHP-FPM, queues, containers. |
 | `MonoClient` with custom `publicKeyProvider` | not available | Works. Provider takes precedence over `publicKeyCache`; no deprecation. |
 | Direct `new WebhookService()` / `WebhookService::create()` without provider, automatic key | not possible (constructor required `PubkeyService`) | Throws `MonoWebhookException` before any HTTP request (fails closed). |
@@ -248,9 +277,11 @@ try {
 ```
 
 `refreshPublicKey()` is rate limited (`minimumRefreshInterval`, 30 s by
-default): during the cooldown it returns the currently cached key, so a burst of
-webhooks right after a rotation is served by the first refresh. Both
-replacements are exercised by `tests/Migration/V1CompatibilityTest.php`.
+default): during the cooldown it returns the key fetched by the first refresh, so
+a burst of webhooks right after a rotation needs one request. When the refresh
+fails it throws `MonoPublicKeyUnavailableException` (since 2.2) rather than
+returning the old key; answer 503. Both replacements are exercised by
+`tests/Migration/V1CompatibilityTest.php`.
 
 ## `WebhookService` Construction
 
@@ -292,8 +323,9 @@ comparison and mutation must be one datastore operation. The
 [Redis/Lua reference adapter](docs/webhooks.md#cache-the-public-key) shows the
 required scripts. The built-in provider validates Base64, PEM, and EC key type
 before caching, performs at most one rate-limited refresh on a signature
-mismatch, can serve a validated stale key when a refresh fails, and never issues
-uncoordinated `/pubkey` requests during cache outages.
+mismatch, can serve a validated stale key when a TTL refresh fails (since 2.2 not
+after a signature mismatch), and never issues uncoordinated `/pubkey` requests
+during cache outages.
 
 Tunables on `CachedPublicKeyProvider`: `refreshLockTtl` (120 s minimum and
 default; keep it above the worst-case `/pubkey` HTTP attempt and retry budget),

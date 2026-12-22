@@ -202,14 +202,33 @@ class SensitiveData
         $result .= $parts['path'] ?? '';
 
         if (isset($parts['query']) && $parts['query'] !== '') {
-            $query = [];
-            parse_str($parts['query'], $query);
-
-            $sanitized = self::sanitizeValue($query, 0);
-            $result .= '?' . http_build_query(is_array($sanitized) ? $sanitized : []);
+            $result .= '?' . implode('&', array_map([self::class, 'sanitizePair'], explode('&', $parts['query'])));
         }
 
         return $result;
+    }
+
+    /**
+     * Redacts one raw `name=value` pair. parse_str() is not used, because it splits
+     * on the arg_separator.input ini setting and could merge a sensitive parameter
+     * into the value of a harmless one.
+     */
+    private static function sanitizePair(#[\SensitiveParameter] string $pair): string
+    {
+        $name = explode('=', $pair, 2)[0];
+
+        if ($name === $pair) {
+            return $pair;
+        }
+
+        // `walletData[cardToken]` is sensitive because one of its segments is.
+        foreach (preg_split('/[\[\]]+/', urldecode($name)) ?: [] as $segment) {
+            if (self::isSensitiveKey($segment)) {
+                return $name . '=' . urlencode(self::mask($pair));
+            }
+        }
+
+        return $pair;
     }
 
     /**

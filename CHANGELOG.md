@@ -1,5 +1,47 @@
 # Changelog
 
+## 2.2.0 - 2026-12-22
+
+### Security
+
+- `print_r()`, `var_dump()`, and Symfony/Laravel `dump()` no longer show the merchant
+  token of `MonoClient` and its services, the card token of `WalletPaymentData`,
+  sensitive `WebhookPayload` fields, or sensitive query values of the
+  `MonoApiException` URL. `var_export()` and `serialize()` ignore `__debugInfo()` and
+  still expose them.
+- `SensitiveData::sanitizeUrl()`, and with it `getSafeUrl()` and `getSafeContext()` of
+  `MonoApiException`, could log a receipt e-mail when the `arg_separator.input` ini
+  setting did not contain `&`. Redaction no longer depends on PHP settings.
+
+### Fixed
+
+- A genuine webhook could be rejected as forged during a public-key rotation when
+  another worker published the new key and released the refresh lock between this
+  worker's cache read and its lock check. The lock is now checked before the read.
+- A genuine webhook was rejected as forged after a key rotation when the new key
+  could not be fetched (`/pubkey` failure, shared-cache outage, a failed refresh in
+  another worker, or the cooldown after one). Verification now throws
+  `MonoPublicKeyUnavailableException`, so the documented handler answers 503.
+- `getReceipt()` with an `email` was retried like any other GET, so one call could
+  send the buyer several e-mails. `CurlHttpClient` now sends that request once.
+- `MerchantPaymInfoItem` rejected numeric `metadata` keys such as `'123'`, which PHP
+  stores as integers. They are now sent as JSON object keys, and each validation
+  error names the actual problem. Keys that form a list (`0`, `1`, ...) stay rejected.
+- Request URLs and `SensitiveData::sanitizeUrl()` no longer depend on the
+  `arg_separator.output` ini setting; `&amp;` there broke every multi-parameter query.
+
+### Changed
+
+- **Behavior change:** `createInvoice()`, `createSubscription()`, and `payByToken()`
+  throw `MonoJsonException` when a 2xx response has no `invoiceId` (`subscriptionId`
+  for subscriptions), for example an empty body, instead of returning an array
+  without it.
+- **Behavior change:** `CachedPublicKeyProvider::refreshPublicKey()` throws
+  `MonoPublicKeyUnavailableException` instead of returning a cached key that it could
+  not confirm. During the cooldown it still returns a key fetched within
+  `minimumRefreshInterval`. `getPublicKey()` keeps its stale fallback. As a result
+  `WebhookService::verify()` throws in that case instead of returning `false`.
+
 ## 2.1.0 - 2026-10-12
 
 ### Security
